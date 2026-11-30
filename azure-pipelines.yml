@@ -1,0 +1,70 @@
+# Copies branches and tags from GitHub (Sandbox-AppOrg/AItutor) to Azure Repos.
+# Create the Azure DevOps pipeline from this repository using the appropriate
+# GitHub service connection.
+# Setup steps are in README.md.
+# The copy is non-destructive: it never force-pushes or deletes destination refs,
+# and the run fails if a destination branch or tag has diverged from GitHub.
+
+trigger:
+  batch: true
+  branches:
+    include: ['*']
+  tags:
+    include: ['*']
+
+pr: none
+
+variables:
+  # Use the destination repository's Clone URL if this URL does not resolve.
+  destinationRepoUrl: https://dev.azure.com/kumarpradeep0302/_git/bajajtest
+
+pool:
+  vmImage: ubuntu-latest
+
+jobs:
+  - job: copy
+    displayName: Copy branches and tags to Azure Repos
+    timeoutInMinutes: 10
+    steps:
+      # Self must be AItutor, read through the pipeline's GitHub service connection.
+      - checkout: self
+        fetchDepth: 0
+        fetchTags: true
+        persistCredentials: true
+
+      - bash: |
+          set -euo pipefail
+          source_url="$(git remote get-url origin)"
+          case "$source_url" in
+            https://github.com/Sandbox-AppOrg/AItutor|https://github.com/Sandbox-AppOrg/AItutor.git|git@github.com:Sandbox-AppOrg/AItutor|git@github.com:Sandbox-AppOrg/AItutor.git)
+              ;;
+            *)
+              echo "##vso[task.logissue type=error]Unexpected source repository. Configure this pipeline from Sandbox-AppOrg/AItutor; no refs were pushed."
+              exit 1
+              ;;
+          esac
+        displayName: Verify source repository
+
+      # A separate namespace keeps pull-request refs and origin/HEAD out of the copy.
+      - bash: |
+          set -euo pipefail
+          git fetch --no-tags --prune origin \
+            '+refs/heads/*:refs/copy/heads/*' \
+            '+refs/tags/*:refs/copy/tags/*'
+        displayName: Fetch GitHub branches and tags
+
+      # No leading "+" and no --prune: fast-forward only, never delete or overwrite.
+      # The job token is scoped to the destination URL and never stored in the remote.
+      - bash: |
+          set -euo pipefail
+          if ! git -c "http.${DESTINATION_REPO_URL}.extraheader=AUTHORIZATION: bearer ${SYSTEM_ACCESSTOKEN}" \
+            push --porcelain "$DESTINATION_REPO_URL" \
+            'refs/copy/heads/*:refs/heads/*' \
+            'refs/copy/tags/*:refs/tags/*'; then
+            echo "##vso[task.logissue type=error]Copy rejected: a destination branch or tag diverged from GitHub, or the Build Service lacks permissions. Resolve it in Azure Repos; this pipeline never force-pushes."
+            exit 1
+          fi
+        displayName: Push to Azure Repos
+        env:
+          SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+          DESTINATION_REPO_URL: $(destinationRepoUrl)
